@@ -9,6 +9,8 @@ their methylation over age.
 - Methylation: `methylation ~ Treatment * Age + (1 | fish) + (1 | region)`,
   with Age as a factor, and GLF - GLC contrasts at each age; a continuous-age
   model with region-specific slopes tests for different rates of change.
+- Individual regions: GLC and GLF compared at each age with a Wilcoxon rank-sum
+  test, Benjamini-Hochberg corrected across regions.
 - Multivariate structure: principal components of region methylation, each
   tested with a fish random intercept.
 - Epigenetic drift: (i) direction, the age slope per region signed towards 50%
@@ -21,4 +23,4 @@ Inputs: `data/clock_outputs/clock_coefficients.csv.gz`,
 Outputs: `results/tables/robust_regions.csv`, `region_methylation_*.csv`,
 `region_pca_tests.csv`, `drift_*.csv`; panels `panel_region_methylation_by_age`,
 `panel_region_pc1_by_age`, `panel_drift_direction`, `panel_drift_dispersion`,
-`panel_region_heatmap`.
+`panel_region_differences`, `panel_region_trajectories`, `panel_region_heatmap`.

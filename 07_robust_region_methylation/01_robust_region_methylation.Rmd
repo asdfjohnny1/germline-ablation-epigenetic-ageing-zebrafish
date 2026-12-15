@@ -94,6 +94,32 @@ write_csv(tibble(term = rownames(slope_anova), chisq = slope_anova$Chisq, df = s
           file.path(dir_results, "tables", "region_methylation_slope_omnibus.csv"))
 ```
 
+## Differences at individual regions
+
+Each region is compared between GLC and GLF fish at each age with a Wilcoxon
+rank-sum test, with Benjamini-Hochberg correction across regions within an age.
+
+```{r region-tests}
+stopifnot(!anyDuplicated(distinct(meth, sample, fish, Age)[, c("fish", "Age")]))
+region_tests <- meth %>%
+  filter(!is.na(methylation)) %>%
+  group_by(region, Age) %>%
+  summarise(mean_GLC = mean(methylation[Treatment == "GLC"]),
+            mean_GLF = mean(methylation[Treatment == "GLF"]),
+            difference = mean_GLF - mean_GLC,
+            p = wilcox.test(methylation[Treatment == "GLF"], methylation[Treatment == "GLC"], exact = FALSE)$p.value,
+            .groups = "drop") %>%
+  group_by(Age) %>%
+  mutate(p_adj = p.adjust(p, "BH")) %>%
+  ungroup() %>%
+  arrange(Age, difference)
+region_tests %>% group_by(Age) %>%
+  summarise(median_difference = median(difference), lower_in_GLF = sum(difference < 0), significant = sum(p_adj < 0.05))
+top_regions <- region_tests %>% filter(Age == 22, p_adj < 0.05) %>% pull(region)
+region_tests %>% filter(Age == 22, region %in% top_regions)
+write_csv(region_tests, file.path(dir_results, "tables", "region_methylation_by_region.csv"))
+```
+
 ## Multivariate structure
 
 Principal components of region methylation (regions centred and scaled), with
@@ -197,6 +223,44 @@ p_direction
 p_dispersion
 save_fig(p_direction, "panel_drift_direction", 5, 6)
 save_fig(p_dispersion, "panel_drift_dispersion", 8, 6)
+```
+
+```{r fig-regions, fig.width = 14, fig.height = 5}
+set.seed(1)
+diff_df <- region_tests %>%
+  mutate(x = match(Age, c(4, 10, 16, 22)),
+         offset = runif(n_distinct(region), -0.22, 0.22)[match(region, unique(region))],
+         group = ifelse(region %in% top_regions, "Adjusted p < 0.05 at 22 months", "Other clock regions"))
+p_differences <- ggplot(diff_df, aes(x + offset, difference)) +
+  geom_hline(yintercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_point(data = filter(diff_df, !region %in% top_regions), aes(colour = group), size = 2, alpha = 0.8) +
+  geom_point(data = filter(diff_df, region %in% top_regions), aes(colour = group), size = 3.5) +
+  stat_summary(aes(x = x, group = x), fun = median, geom = "crossbar", width = 0.6, linewidth = 0.5) +
+  scale_colour_manual(values = c("Adjusted p < 0.05 at 22 months" = "#D55E00", "Other clock regions" = "#A8A8A8")) +
+  scale_x_continuous(breaks = 1:4, labels = c(4, 10, 16, 22)) +
+  labs(x = "Chronological Age (months)", y = "GLF - GLC Methylation\n(percentage points)", colour = "") +
+  plot_theme + theme(legend.position = "bottom")
+
+region_label <- function(r) {
+  s <- strsplit(r, ":")
+  sprintf("Chr %s, %.2f Mb", sapply(s, `[`, 1), as.numeric(sapply(s, `[`, 2)) / 1e6)
+}
+p_top_regions <- meth %>%
+  filter(region %in% top_regions, !is.na(methylation)) %>%
+  mutate(label = factor(region_label(region), levels = region_label(top_regions))) %>%
+  ggplot(aes(Age, methylation, colour = Treatment)) +
+  stat_summary(fun = mean, geom = "line", linewidth = 1.2) +
+  geom_point(position = position_jitterdodge(jitter.width = 0.5, dodge.width = 2.2, seed = 1), size = 1.8, alpha = 0.75) +
+  facet_wrap(~ label, nrow = 1, scales = "free_y") +
+  scale_colour_manual(values = master_pal) +
+  scale_x_continuous(breaks = c(4, 10, 16, 22)) +
+  labs(x = "Chronological Age (months)", y = "Methylation (%)", colour = "") +
+  plot_theme + theme(legend.position = "bottom", strip.background = element_blank())
+
+p_differences
+p_top_regions
+save_fig(p_differences, "panel_region_differences", 12, 5)
+save_fig(p_top_regions, "panel_region_trajectories", 16, 5)
 ```
 
 ```{r fig-heatmap, fig.width = 8, fig.height = 8}

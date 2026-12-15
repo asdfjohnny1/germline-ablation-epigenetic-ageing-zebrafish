@@ -15,7 +15,7 @@ results/tables/{predicted_ages,ageing_rate_omnibus,ageing_rate_slopes,technical_
 results/tables/age_acceleration_{omnibus,by_age,overall,testing_fish,adjusted,without_filled_samples,all_clocks,label_sensitivity}.csv
 
 # Stages 07 and 08 clock regions
-results/tables/{robust_regions,region_methylation_omnibus,region_methylation_by_age,region_methylation_slope_omnibus,region_pca_tests}.csv
+results/tables/{robust_regions,region_methylation_omnibus,region_methylation_by_age,region_methylation_by_region,region_methylation_slope_omnibus,region_pca_tests}.csv
 results/tables/{drift_direction,drift_dispersion_omnibus,robust_region_genes,go_enrichment_clusterprofiler,pcgt_enrichment,genomic_context_permutation}.csv
 
 # Stage 10 figures

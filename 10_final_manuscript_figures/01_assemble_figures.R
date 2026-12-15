@@ -33,11 +33,10 @@ fig2 <- (panel("panel_age_acceleration_by_age") / panel("panel_ageing_rate")) +
 fig2 <- tag(fig2)
 write_figure(fig2, "Figure_2_epigenetic_age_acceleration", 9, 10)
 
-fig3 <- ((panel("panel_region_methylation_by_age") / panel("panel_drift_dispersion")) |
-           panel("panel_region_heatmap")) +
-  plot_layout(widths = c(1, 0.9))
-fig3 <- tag(fig3, collect = TRUE)
-write_figure(fig3, "Figure_3_robust_region_methylation", 16, 11)
+fig3 <- (panel("panel_region_methylation_by_age") | panel("panel_drift_dispersion")) /
+  panel("panel_region_differences") / panel("panel_region_trajectories")
+fig3 <- tag(fig3 + plot_layout(heights = c(1, 0.9, 0.9)))
+write_figure(fig3, "Figure_3_robust_region_methylation", 16, 17)
 
 fig4 <- panel("panel_behaviour")
 write_figure(fig4, "Figure_4_behaviour", 13, 11)
@@ -53,10 +52,11 @@ write_figure(supp2, "Supplementary_Figure_2_technical_confounding_and_sensitivit
 supp3 <- panel("panel_delta_age_bias")
 write_figure(supp3, "Supplementary_Figure_3_delta_age_bias", 6.5, 6.5)
 
-supp4 <- (panel("panel_region_pc1_by_age") | panel("panel_drift_direction")) +
-  plot_layout(widths = c(1.6, 1))
+supp4 <- ((panel("panel_region_pc1_by_age") / panel("panel_drift_direction")) |
+            panel("panel_region_heatmap")) +
+  plot_layout(widths = c(1, 0.9))
 supp4 <- tag(supp4)
-write_figure(supp4, "Supplementary_Figure_4_region_structure_and_drift", 14, 6.5)
+write_figure(supp4, "Supplementary_Figure_4_region_structure_and_drift", 16, 11)
 
 # The Gene Ontology panel exists only when a term is significant
 has_go <- file.exists(file.path(dir_results, "panel_go_enrichment.rds"))
