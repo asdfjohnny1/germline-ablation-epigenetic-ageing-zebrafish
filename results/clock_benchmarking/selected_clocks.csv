@@ -1,0 +1,2 @@
+scope,task_id,aggregation,feature_set,coverage,r2_threshold,family,age_transform,training_medae,training_r,testing_medae,testing_r,n_filtered,n_selected,lambda_min,n_training_samples,n_testing_samples,filled_share_clock_training,filled_share_clock_testing
+Longitudinal_fin,Longitudinal_fin_tile_wholegenome_25000bp_min5__0.2__lasso__log,"Tile, RRBS-wide","Tile, RRBS-wide 25000",min5,0.2,lasso,log,0.88381326840069,0.853404586213463,1.82476423640704,0.906131790173843,455,59,0.00553621737007383,67,27,0.0108778143182393,0.00376647834274953

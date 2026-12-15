@@ -1,0 +1,8 @@
+# R packages of the pipeline (R 4.5.1 on the HPC), checked by check_r_packages.R
+# Clock construction, selection and region methylation (HPC jobs of stages 01 to 05)
+clock_packages <- c("Biostrings", "BSgenome.Drerio.UCSC.danRer11", "data.table", "dbscan", "dplyr", "GenomicRanges",
+                    "glmnet", "IRanges", "methylKit", "readr", "readxl")
+# Analysis notebooks and figures (stages 05 to 10)
+analysis_packages <- c("broom", "car", "clusterProfiler", "emmeans", "GenomeInfoDb", "GenomicFeatures", "ggdist", "ggplot2",
+                       "ggplotify", "ggpubr", "gprofiler2", "here", "knitr", "lme4", "lmerTest", "org.Dr.eg.db", "patchwork",
+                       "pheatmap", "purrr", "rmarkdown", "scales", "stringr", "tidyr", "TxDb.Drerio.UCSC.danRer11.refGene", "zoo")

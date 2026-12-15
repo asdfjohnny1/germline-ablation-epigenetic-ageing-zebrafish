@@ -1,0 +1,227 @@
+---
+title: "Methylation dynamics at robustly selected clock regions"
+output: html_document
+---
+
+Genomic regions selected by at least 10% of clocks are defined as
+robust. Their methylation (read-weighted over CpGs with at least 5 reads,
+`04_sample_qc/08_region_methylation_from_coverage.R`) is compared between GLC
+and GLF fish across age,
+together with two measures of epigenetic drift.
+
+```{r setup, message = FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+source(here::here("00_setup", "00_config.R"))
+suppressPackageStartupMessages({
+  library(GenomicRanges); library(lme4); library(lmerTest); library(emmeans); library(car)
+  library(pheatmap); library(ggplotify)
+})
+stop_if_missing(path_region_meth)
+```
+
+## Robust regions
+
+Selected features of all models are merged into non-overlapping regions. A
+region is robust when features from at least 10% of distinct models fall in it.
+
+```{r robust}
+selected <- load_selected_features()
+
+total_models <- n_distinct(selected$model_uid)
+gr <- GRanges(selected$chr, IRanges(selected$start, selected$end))
+regions <- reduce(gr)
+hits <- findOverlaps(gr, regions)
+support <- tibble(region_idx = subjectHits(hits),
+                  model_uid = selected$model_uid[queryHits(hits)],
+                  cpg_grouping = selected$cpg_grouping[queryHits(hits)]) %>%
+  distinct()
+
+region_support <- support %>%
+  group_by(region_idx) %>%
+  summarise(n_models = n_distinct(model_uid),
+            n_cluster = n_distinct(model_uid[cpg_grouping == "Cluster"]),
+            n_point = n_distinct(model_uid[cpg_grouping == "Point"]),
+            n_tile = n_distinct(model_uid[cpg_grouping == "Tile"]),
+            .groups = "drop") %>%
+  mutate(chr = as.character(seqnames(regions))[region_idx],
+         start = start(regions)[region_idx], end = end(regions)[region_idx],
+         width = end - start + 1,
+         region = paste(chr, start, end, sep = ":"))
+
+robust <- region_support %>% filter(n_models >= ceiling(0.1 * total_models))
+nrow(robust)
+summary(robust$width)
+robust %>% summarise(across(c(n_cluster, n_point, n_tile), ~ sum(.x > 0)))
+write_csv(robust %>% select(region, chr, start, end, width, n_models, n_cluster, n_point, n_tile),
+          file.path(dir_results, "tables", "robust_regions.csv"))
+```
+
+## Region methylation
+
+```{r methylation}
+meta <- load_sample_metadata()
+meth <- read_csv(path_region_meth, show_col_types = FALSE) %>%
+  select(sample, region, methylation, n_cpgs, reads) %>%
+  filter(region %in% robust$region) %>%
+  inner_join(meta, by = "sample")
+
+n_distinct(meth$region)
+meth %>% distinct(sample, Treatment, Age) %>% count(Treatment, Age)
+saveRDS(meth, file.path(dir_results, "robust_region_methylation.rds"))
+
+sample_mean <- meth %>%
+  group_by(sample, fish, Treatment, Age) %>%
+  summarise(methylation = mean(methylation, na.rm = TRUE), .groups = "drop")
+```
+
+## Treatment and age effects on methylation
+
+```{r lmm-meth}
+meth_fit <- lmer(methylation ~ Treatment * factor(Age) + (1 | fish) + (1 | region), data = meth)
+meth_anova <- Anova(meth_fit, type = "III")
+meth_anova
+meth_by_age <- as.data.frame(pairs(emmeans(meth_fit, ~ Treatment | Age), reverse = TRUE))
+meth_by_age
+
+slope_fit <- lmer(methylation ~ Age * Treatment + (1 + Age | region) + (1 | fish), data = meth)
+slope_anova <- Anova(slope_fit, type = "III")
+slope_anova
+
+write_csv(tibble(term = rownames(meth_anova), chisq = meth_anova$Chisq, df = meth_anova$Df, p = meth_anova$`Pr(>Chisq)`),
+          file.path(dir_results, "tables", "region_methylation_omnibus.csv"))
+write_csv(meth_by_age, file.path(dir_results, "tables", "region_methylation_by_age.csv"))
+write_csv(tibble(term = rownames(slope_anova), chisq = slope_anova$Chisq, df = slope_anova$Df, p = slope_anova$`Pr(>Chisq)`),
+          file.path(dir_results, "tables", "region_methylation_slope_omnibus.csv"))
+```
+
+## Multivariate structure
+
+Principal components of region methylation (regions centred and scaled), with
+each component tested in a mixed model with fish as a random intercept.
+
+```{r pca}
+wide <- meth %>%
+  select(sample, region, methylation) %>%
+  pivot_wider(names_from = region, values_from = methylation)
+mat <- as.matrix(wide[, -1]); rownames(mat) <- wide$sample
+mat <- mat[, colSums(is.na(mat)) == 0]
+pca <- prcomp(mat, center = TRUE, scale. = TRUE)
+var_expl <- round(100 * summary(pca)$importance[2, 1:2], 1)
+var_expl
+
+pcs <- as_tibble(pca$x[, 1:2], rownames = "sample") %>%
+  inner_join(meta, by = "sample")
+
+pc_tests <- purrr::map_dfr(c("PC1", "PC2"), function(pc) {
+  f <- lmer(as.formula(paste(pc, "~ Treatment * factor(Age) + (1 | fish)")), data = pcs)
+  a <- Anova(f, type = "III")
+  tibble(component = pc, term = rownames(a), chisq = a$Chisq, df = a$Df, p = a$`Pr(>Chisq)`)
+})
+pc_tests
+pc1_by_age <- as.data.frame(pairs(emmeans(lmer(PC1 ~ Treatment * factor(Age) + (1 | fish), data = pcs),
+                                          ~ Treatment | Age), reverse = TRUE))
+pc1_by_age
+write_csv(pc_tests, file.path(dir_results, "tables", "region_pca_tests.csv"))
+```
+
+## Epigenetic drift
+
+Direction: for each region and treatment, the age slope (percentage points per
+month) is signed so that positive values mean movement towards 50%
+methylation, relative to the region's 4-month mean in that treatment.
+
+Dispersion: the between-fish standard deviation of methylation per region,
+treatment and age. Rising dispersion with age is the classical signature of
+epigenetic drift.
+
+```{r drift}
+direction <- meth %>%
+  group_by(region, Treatment) %>%
+  summarise(
+    slope = coef(lm(methylation ~ Age))[2],
+    baseline = mean(methylation[Age == 4], na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(toward_intermediate = slope * sign(50 - baseline))
+
+direction_fit <- lmer(toward_intermediate ~ Treatment + (1 | region), data = direction)
+direction_test <- as.data.frame(pairs(emmeans(direction_fit, ~ Treatment), reverse = TRUE))
+direction_test
+direction %>% group_by(Treatment) %>% summarise(mean = mean(toward_intermediate),
+                                                prop_toward = mean(toward_intermediate > 0))
+
+dispersion <- meth %>%
+  group_by(region, Treatment, Age) %>%
+  summarise(sd = sd(methylation, na.rm = TRUE), n = n(), .groups = "drop") %>%
+  filter(n >= 3)
+dispersion_fit <- lmer(log(sd + 0.1) ~ Treatment * Age + (1 | region), data = dispersion)
+dispersion_anova <- Anova(dispersion_fit, type = "III")
+dispersion_anova
+dispersion_trends <- as.data.frame(emtrends(dispersion_fit, ~ Treatment, var = "Age"))
+dispersion_trends
+
+write_csv(direction_test, file.path(dir_results, "tables", "drift_direction.csv"))
+write_csv(tibble(term = rownames(dispersion_anova), chisq = dispersion_anova$Chisq, df = dispersion_anova$Df, p = dispersion_anova$`Pr(>Chisq)`),
+          file.path(dir_results, "tables", "drift_dispersion_omnibus.csv"))
+```
+
+## Figure panels
+
+```{r fig-meth, fig.width = 8, fig.height = 6}
+p_meth <- halfeye_by_age(sample_mean, "methylation", "Mean Methylation (%)", contrasts = meth_by_age)
+p_meth
+save_fig(p_meth, "panel_region_methylation_by_age", 8, 6)
+
+p_pc1 <- halfeye_by_age(pcs, "PC1", paste0("PC1 (", var_expl[1], "%)"), contrasts = pc1_by_age, hline = 0)
+p_pc1
+save_fig(p_pc1, "panel_region_pc1_by_age", 8, 6)
+```
+
+```{r fig-drift, fig.width = 10, fig.height = 5}
+dir_br <- bracket_df(direction_test %>% transmute(group1 = "GLC", group2 = "GLF", p = p.value),
+                     direction$toward_intermediate)
+nl <- n_label_df(direction, "Treatment", direction$toward_intermediate)
+p_direction <- ggplot(direction, aes(Treatment, toward_intermediate, colour = Treatment, fill = Treatment)) +
+  geom_hline(yintercept = 0, linetype = "dashed", colour = "grey50") +
+  halfeye() +
+  geom_text(data = nl, aes(Treatment, y, label = label), inherit.aes = FALSE, size = 3.5, fontface = "bold") +
+  scale_colour_manual(values = master_pal, guide = "none") +
+  scale_fill_manual(values = master_pal, guide = "none") +
+  labs(x = "", y = "Drift towards 50% (% per month)") +
+  plot_theme
+p_direction <- add_brackets(p_direction, dir_br)
+
+p_dispersion <- halfeye_by_age(dispersion, "sd", "Between-fish SD (%)")
+
+p_direction
+p_dispersion
+save_fig(p_direction, "panel_drift_direction", 5, 6)
+save_fig(p_dispersion, "panel_drift_dispersion", 8, 6)
+```
+
+```{r fig-heatmap, fig.width = 8, fig.height = 8}
+group_means <- meth %>%
+  group_by(region, Treatment, Age) %>%
+  summarise(m = mean(methylation, na.rm = TRUE), .groups = "drop") %>%
+  mutate(col = paste(Treatment, Age, sep = "_")) %>%
+  select(region, col, m) %>%
+  pivot_wider(names_from = col, values_from = m)
+hm <- as.matrix(group_means[, -1]); rownames(hm) <- group_means$region
+col_order <- paste(rep(treatment_levels, each = 4), rep(c(4, 10, 16, 22), 2), sep = "_")
+hm <- t(scale(t(hm[, col_order])))
+ann <- data.frame(Treatment = sub("_.*", "", col_order), Age = sub(".*_", "", col_order), row.names = col_order)
+ann_col <- list(Treatment = master_pal[treatment_levels],
+                Age = c("4" = "#F0F0F0", "10" = "#BDBDBD", "16" = "#737373", "22" = "#252525"))
+hm_plot <- pheatmap(hm, cluster_cols = FALSE, cluster_rows = TRUE, show_rownames = FALSE,
+                    annotation_col = ann, annotation_colors = ann_col, gaps_col = 4,
+                    labels_col = rep(c("4", "10", "16", "22"), 2), angle_col = 0,
+                    color = colorRampPalette(c("#2166AC", "white", "#B2182B"))(100),
+                    fontsize = 12, silent = TRUE)
+p_heatmap <- ggplotify::as.ggplot(hm_plot)
+p_heatmap
+save_fig(p_heatmap, "panel_region_heatmap", 8, 8)
+```
+
+```{r session}
+sessionInfo()
+```

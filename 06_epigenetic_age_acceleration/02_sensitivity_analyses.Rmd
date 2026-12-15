@@ -1,0 +1,232 @@
+---
+title: "Sensitivity of treatment effects to technical covariates and model structure"
+output: html_document
+---
+
+Tests whether the GLF - GLC differences in age acceleration and robust-region
+methylation depend on extracted DNA concentration, sequencing coverage, features without data, individual fish, the choice of clock,
+attrition, samples
+whose recorded treatment conflicts with other samples of the same genetic
+individual, or the dnd1 fragment call.
+
+```{r setup, message = FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+source(here::here("00_setup", "00_config.R"))
+suppressPackageStartupMessages({ library(lme4); library(lmerTest); library(emmeans); library(car) })
+path_qc <- file.path(dir_data, "qc", "sample_coverage_qc.csv")
+path_cons <- file.path(dir_results, "tables", "predicted_ages.csv")
+path_meth <- file.path(dir_results, "robust_region_methylation.rds")
+stop_if_missing(path_qc, path_cons, path_meth)
+emm_options(lmerTest.limit = 10000, pbkrtest.limit = 10000)
+```
+
+## Technical covariates
+
+All samples were sequenced on one plate in one run, so there is no sequencing
+batch to adjust for. `ng/ul` is the extracted DNA concentration. Coverage summaries come from `04_sample_qc/01_sample_qc_from_coverage.R`.
+
+```{r covariates}
+tech <- read_excel(path_metadata) %>%
+  filter(Clock == "longitudinal") %>%
+  distinct(Sanger_new_ID, .keep_all = TRUE) %>%
+  transmute(sample = Sanger_new_ID, dna = `ng/ul`, log_dna = log(`ng/ul`)) %>%
+  left_join(read_csv(path_qc, show_col_types = FALSE), by = "sample")
+
+cons <- read_csv(path_cons, show_col_types = FALSE) %>%
+  mutate(Treatment = factor(Treatment, levels = treatment_levels)) %>%
+  left_join(tech, by = "sample")
+
+tech_summary <- cons %>%
+  group_by(Treatment, Age) %>%
+  summarise(n = n(), dna_median = median(dna), dna_min = min(dna), dna_max = max(dna),
+            cpgs_5x_k = round(mean(cpgs_5x) / 1000), median_depth = mean(median_depth_5x),
+            global_meth = mean(global_meth_5x), .groups = "drop")
+tech_summary
+write_csv(tech_summary, file.path(dir_results, "tables", "technical_covariates_by_group.csv"))
+```
+
+## Age acceleration under covariate adjustment
+
+```{r adjust-accel}
+contrast_22 <- function(f) {
+  as.data.frame(pairs(emmeans(f, ~ Treatment | Age), reverse = TRUE)) %>% filter(Age == 22)
+}
+specs <- list(
+  unadjusted = delta_age ~ Treatment * factor(Age) + (1 | fish),
+  coverage = delta_age ~ Treatment * factor(Age) + scale(cpgs_5x) + scale(global_meth_5x) + (1 | fish),
+  log_dna = delta_age ~ Treatment * factor(Age) + log_dna + (1 | fish),
+  log_dna_coverage = delta_age ~ Treatment * factor(Age) + log_dna + scale(cpgs_5x) + scale(global_meth_5x) + (1 | fish)
+)
+adjusted <- purrr::imap_dfr(specs, function(fm, nm) {
+  f <- lmer(fm, data = cons)
+  a <- Anova(f, type = "III")
+  contrast_22(f) %>% transmute(adjustment = nm, estimate_22 = estimate, se = SE, p_22 = p.value,
+                               interaction_p = a["Treatment:factor(Age)", "Pr(>Chisq)"])
+})
+adjusted
+write_csv(adjusted, file.path(dir_results, "tables", "age_acceleration_adjusted.csv"))
+
+dna_within <- purrr::map_dfr(treatment_levels, function(tr) {
+  co <- coef(summary(lmer(delta_age ~ factor(Age) + log_dna + (1 | fish), data = filter(cons, Treatment == tr))))
+  tibble(Treatment = tr, log_dna_estimate = co["log_dna", "Estimate"], p = co["log_dna", "Pr(>|t|)"])
+})
+dna_within
+```
+
+## Features without data
+
+Clock features without data in a sample are set to 0. The comparison is
+repeated without the samples in which more than 10% of the features of the
+selected clock had no data.
+
+```{r filled}
+cons %>% group_by(Treatment, Age) %>%
+  summarise(n = n(), mean_filled = mean(filled_share), max_filled = max(filled_share),
+            above_10pct = sum(filled_share > 0.1), .groups = "drop")
+filled_contrasts <- as.data.frame(pairs(emmeans(
+  lmer(delta_age ~ Treatment * factor(Age) + (1 | fish), data = filter(cons, filled_share <= 0.1)),
+  ~ Treatment | Age), reverse = TRUE))
+filled_contrasts
+write_csv(filled_contrasts, file.path(dir_results, "tables", "age_acceleration_without_filled_samples.csv"))
+```
+
+## Robust-region methylation under covariate adjustment
+
+```{r adjust-meth}
+meth <- readRDS(path_meth) %>% left_join(tech, by = "sample")
+meth_adj <- lmer(methylation ~ Treatment * factor(Age) + log_dna + (1 | fish) + (1 | region), data = meth)
+Anova(meth_adj, type = "III")
+contrast_22(meth_adj)
+```
+
+## Model structure, individual fish and attrition
+
+```{r structure}
+# GLF - GLC difference in mean Δ-Age at each age under every clock of the main
+# split, from out-of-fold (training fish) and testing predictions.
+stop_if_missing(path_clock_pred)
+per_clock <- read_csv(path_clock_pred, show_col_types = FALSE) %>%
+  group_by(task_id, Age = age, treatment) %>%
+  summarise(delta_age = mean(predicted_age - age), .groups = "drop") %>%
+  pivot_wider(names_from = treatment, values_from = delta_age) %>%
+  mutate(difference = GLF - GLC)
+per_clock_summary <- per_clock %>%
+  group_by(Age) %>%
+  summarise(clocks = n(), median_difference = median(difference), q25 = quantile(difference, 0.25),
+            q75 = quantile(difference, 0.75), share_positive = mean(difference > 0), .groups = "drop")
+per_clock_summary
+write_csv(per_clock_summary, file.path(dir_results, "tables", "age_acceleration_all_clocks.csv"))
+
+loo <- purrr::map_dbl(unique(cons$fish), function(fi) {
+  contrast_22(lmer(delta_age ~ Treatment * factor(Age) + (1 | fish), data = filter(cons, fish != fi)))$estimate
+})
+summary(loo)
+
+reached_22 <- cons %>% group_by(fish) %>% summarise(reached_22 = any(Age == 22))
+Anova(lmer(delta_age ~ Treatment * reached_22 + factor(Age) + (1 | fish),
+           data = cons %>% filter(Age < 22) %>% left_join(reached_22, by = "fish")), type = "III")
+
+# Individuals sampled at both 16 and 22 months under one treatment label.
+within_fish <- cons %>%
+  filter(Age %in% c(16, 22)) %>%
+  group_by(fish) %>%
+  filter(n() == 2, n_distinct(Treatment) == 1) %>%
+  summarise(Treatment = Treatment[1], change_16_to_22 = diff(delta_age[order(Age)]), .groups = "drop")
+within_fish %>% group_by(Treatment) %>% summarise(n = n(), mean_change = mean(change_16_to_22))
+if (n_distinct(within_fish$Treatment) == 2 && min(table(within_fish$Treatment)) >= 2) {
+  t.test(change_16_to_22 ~ Treatment, data = within_fish)
+}
+```
+
+## Label consistency within genetic individuals
+
+Samples of one genetic individual should share one treatment. Analyses are
+repeated on (i) samples whose recorded treatment matches the majority label of
+their individual (individuals sampled once are kept), (ii) the genotyped
+4-month samples alone and (iii) treatment defined by the dnd1 fragment call.
+
+```{r consistency}
+meta <- load_sample_metadata()
+majority <- meta %>% group_by(fish) %>%
+  mutate(n = n(), n_glf = sum(Treatment == "GLF"), n_glc = sum(Treatment == "GLC"),
+         consistent = n == 1 | (n_glf > n_glc & Treatment == "GLF") | (n_glc > n_glf & Treatment == "GLC")) %>%
+  ungroup()
+majority %>% filter(n > 1) %>% distinct(fish, n_glf, n_glc) %>%
+  summarise(individuals = n(), mixed_labels = sum(n_glf > 0 & n_glc > 0))
+
+accel_with <- function(d, treatment) {
+  d <- d %>% mutate(T = factor(.data[[treatment]], levels = treatment_levels))
+  f <- lmer(delta_age ~ T * factor(Age) + (1 | fish), data = d)
+  as.data.frame(pairs(emmeans(f, ~ T | Age), reverse = TRUE)) %>%
+    mutate(interaction_p = Anova(f, type = "III")["T:factor(Age)", "Pr(>Chisq)"])
+}
+base <- cons %>% select(sample, Age, delta_age, fish, Treatment) %>%
+  left_join(majority %>% select(sample, consistent, dnd1_fragment_call), by = "sample")
+label_sensitivity <- bind_rows(
+  accel_with(base, "Treatment") %>% mutate(set = "all samples, recorded treatment"),
+  accel_with(filter(base, consistent), "Treatment") %>% mutate(set = "label-consistent samples, recorded treatment"),
+  accel_with(base, "dnd1_fragment_call") %>% mutate(set = "all samples, dnd1 fragment call")
+)
+label_sensitivity
+write_csv(label_sensitivity, file.path(dir_results, "tables", "age_acceleration_label_sensitivity.csv"))
+
+four <- base %>% filter(Age == 4)
+t.test(delta_age ~ Treatment, data = four)
+```
+
+## Figure panels
+
+```{r fig-identity, fig.width = 6, fig.height = 6}
+ibs <- read_csv(file.path(dir_data, "qc", "snp_identity_pairs.csv"), show_col_types = FALSE) %>%
+  mutate(pair = factor(if_else(same_inferred_individual, "Same", "Different"), levels = c("Same", "Different")),
+         label_a = as.character(meta$Treatment)[match(sample_a, meta$sample)],
+         label_b = as.character(meta$Treatment)[match(sample_b, meta$sample)],
+         labels = factor(if_else(label_a == label_b, paste("Both", label_a), "One of each"),
+                         levels = c("Both GLC", "Both GLF", "One of each")))
+ibs %>% group_by(pair, labels) %>% summarise(pairs = n(), min_ibs = min(ibs), max_ibs = max(ibs))
+pair_cols <- c("Both GLC" = master_pal[["GLC"]], "Both GLF" = master_pal[["GLF"]], "One of each" = "grey50")
+nl <- n_label_df(ibs, "pair", ibs$ibs, by = "labels")
+p_identity <- ggplot(ibs, aes(pair, ibs, fill = labels, colour = labels)) +
+  halfeye(position = position_dodge(width = 0.9)) +
+  geom_text(data = nl, aes(pair, y, label = label, colour = labels), position = position_dodge(width = 0.9),
+            inherit.aes = FALSE, size = 3.2, fontface = "bold", show.legend = FALSE) +
+  scale_fill_manual(values = pair_cols) +
+  scale_colour_manual(values = pair_cols) +
+  labs(x = "Inferred Individual", y = "SNP Identity by State", fill = "Recorded labels", colour = "Recorded labels") +
+  plot_theme + theme(legend.position = "bottom")
+p_identity
+save_fig(p_identity, "panel_genetic_identity", 8, 6)
+```
+
+```{r fig-technical, fig.width = 8, fig.height = 6}
+p_dna <- halfeye_by_age(cons, "log_dna", "log DNA Concentration (ng/\u00b5l)")
+p_dna
+save_fig(p_dna, "panel_dna_concentration", 8, 6)
+```
+
+```{r fig-sensitivity, fig.width = 8, fig.height = 6}
+adj_labels <- c(unadjusted = "Unadjusted", coverage = "Coverage and methylation",
+                log_dna = "DNA concentration", log_dna_coverage = "DNA, coverage and methylation")
+forest <- bind_rows(
+  adjusted %>% transmute(analysis = adj_labels[adjustment], estimate = estimate_22, se),
+  filled_contrasts %>% filter(Age == 22) %>% transmute(analysis = "Samples with >90% of features", estimate, se = SE),
+  label_sensitivity %>% filter(Age == 22, set != "all samples, recorded treatment") %>%
+    transmute(analysis = c("label-consistent samples, recorded treatment" = "Label-consistent samples",
+                           "all samples, dnd1 fragment call" = "dnd1 fragment call")[set],
+              estimate, se = SE)
+) %>% mutate(analysis = factor(analysis, levels = rev(unique(analysis))))
+forest
+p_forest <- ggplot(forest, aes(estimate, analysis)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_errorbar(aes(xmin = estimate - 1.96 * se, xmax = estimate + 1.96 * se),
+                width = 0.2, linewidth = 0.9, colour = master_pal[["GLF"]], orientation = "y") +
+  geom_point(size = 3.5, colour = master_pal[["GLF"]]) +
+  labs(x = expression(bold("GLF - GLC "*Delta*"-Age at 22 Months (months)")), y = "") +
+  plot_theme
+p_forest
+save_fig(p_forest, "panel_sensitivity_22_months", 8, 6)
+```
+
+```{r session}
+sessionInfo()
+```

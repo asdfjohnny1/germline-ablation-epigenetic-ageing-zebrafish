@@ -1,0 +1,172 @@
+---
+title: "Epigenetic age and age acceleration in germline-carrying and germline-free fish"
+output: html_document
+---
+
+Δ-Age is predicted minus chronological age. Every sample is predicted by the
+selected clock, refitted in 100 repeats with different training and testing
+fish, and its predicted age is the median over the repeats in which its fish
+was a testing fish. No sample is therefore predicted by a clock that was
+trained on the same fish. All inference is at the level of samples nested in
+fish.
+
+```{r setup, message = FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+source(here::here("00_setup", "00_config.R"))
+suppressPackageStartupMessages({
+  library(lme4); library(lmerTest); library(emmeans); library(car)
+})
+```
+
+## Predicted age per sample
+
+```{r predicted}
+ages <- load_sample_ages()
+
+ages %>% count(Treatment, Age)
+ages %>% group_by(Treatment) %>% summarise(fish = n_distinct(fish), samples = n())
+summary(ages$n_repeats)
+ages %>% summarise(median_absolute_error = median(abs(delta_age)), pearson_r = cor(predicted_age, Age))
+saveRDS(ages, file.path(dir_results, "predicted_ages.rds"))
+write_csv(ages, file.path(dir_results, "tables", "predicted_ages.csv"))
+```
+
+## Prediction bias with age
+
+Δ-Age falls with chronological age in any regression-based clock because
+predictions shrink towards the training mean, so GLF and GLC fish are compared
+within each age.
+
+```{r bias}
+bias_fit <- lmer(delta_age ~ Age + (1 | fish), data = ages)
+summary(bias_fit)$coefficients
+```
+
+## Age acceleration
+
+```{r acceleration}
+accel_fit <- lmer(delta_age ~ Treatment * factor(Age) + (1 | fish), data = ages)
+accel_anova <- Anova(accel_fit, type = "III")
+accel_anova
+
+accel_overall <- as.data.frame(pairs(emmeans(accel_fit, ~ Treatment), reverse = TRUE))
+accel_by_age <- as.data.frame(pairs(emmeans(accel_fit, ~ Treatment | Age), reverse = TRUE))
+accel_overall
+accel_by_age
+
+write_csv(tibble(term = rownames(accel_anova), chisq = accel_anova$Chisq, df = accel_anova$Df, p = accel_anova$`Pr(>Chisq)`),
+          file.path(dir_results, "tables", "age_acceleration_omnibus.csv"))
+write_csv(accel_by_age, file.path(dir_results, "tables", "age_acceleration_by_age.csv"))
+write_csv(accel_overall, file.path(dir_results, "tables", "age_acceleration_overall.csv"))
+```
+
+### Testing fish of the main split only
+
+Δ-Age of the testing fish, predicted by the selected clock as fitted on the
+training fish.
+
+```{r testing-fish}
+testing <- read_clock_table("selected_clock_predictions.csv") %>%
+  filter(set == "testing") %>%
+  transmute(sample, predicted_age, delta_age = age_difference) %>%
+  inner_join(load_sample_metadata() %>% select(sample, Treatment, Age, fish), by = "sample")
+testing_summary <- testing %>%
+  group_by(Age, Treatment) %>%
+  summarise(samples = n(), median_delta_age = median(delta_age), min_delta_age = min(delta_age),
+            max_delta_age = max(delta_age), .groups = "drop")
+testing_summary
+summary(lmer(delta_age ~ Treatment + factor(Age) + (1 | fish), data = testing))$coefficients
+write_csv(testing_summary, file.path(dir_results, "tables", "age_acceleration_testing_fish.csv"))
+```
+
+## Rate of epigenetic ageing
+
+Within-fish change in predicted age per month of chronological age, compared
+between treatments.
+
+```{r rate}
+rate_fit <- lmer(predicted_age ~ Age * Treatment + (1 | fish), data = ages)
+rate_anova <- Anova(rate_fit, type = "III")
+rate_anova
+rate_slopes <- as.data.frame(emtrends(rate_fit, ~ Treatment, var = "Age"))
+rate_diff <- as.data.frame(pairs(emtrends(rate_fit, ~ Treatment, var = "Age"), reverse = TRUE))
+rate_slopes
+rate_diff
+
+quad_fit <- lmer(predicted_age ~ poly(Age, 2) * Treatment + (1 | fish), data = ages, REML = FALSE)
+lin_fit  <- lmer(predicted_age ~ Age * Treatment + (1 | fish), data = ages, REML = FALSE)
+anova(lin_fit, quad_fit)
+
+write_csv(tibble(term = rownames(rate_anova), chisq = rate_anova$Chisq, df = rate_anova$Df, p = rate_anova$`Pr(>Chisq)`),
+          file.path(dir_results, "tables", "ageing_rate_omnibus.csv"))
+write_csv(rate_slopes, file.path(dir_results, "tables", "ageing_rate_slopes.csv"))
+```
+
+## Figure panels
+
+```{r fig-design, fig.width = 7, fig.height = 5}
+design_n <- ages %>% count(Age, Treatment)
+p_design <- ggplot(design_n, aes(factor(Age), n, fill = Treatment)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7, alpha = 0.8) +
+  geom_text(aes(label = n, colour = Treatment), position = position_dodge(width = 0.8),
+            vjust = -0.4, size = 5, fontface = "bold", show.legend = FALSE) +
+  scale_fill_manual(values = master_pal) +
+  scale_colour_manual(values = master_pal) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
+  labs(x = "Chronological Age (months)", y = "Fin Clips Profiled", fill = "") +
+  plot_theme + theme(legend.position = "bottom")
+p_design
+save_fig(p_design, "panel_samples_by_age", 7, 5)
+```
+
+```{r fig-predicted, fig.width = 6, fig.height = 6}
+p_pred <- ggplot(ages, aes(Age, predicted_age, colour = Treatment, fill = Treatment)) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_line(aes(group = fish), alpha = 0.25) +
+  geom_point(alpha = 0.6, size = 2) +
+  geom_smooth(method = "lm", se = TRUE, alpha = 0.2) +
+  scale_colour_manual(values = master_pal) +
+  scale_fill_manual(values = master_pal) +
+  scale_x_continuous(breaks = c(4, 10, 16, 22)) +
+  labs(x = "Chronological Age (months)", y = "Predicted Age (months)", colour = "", fill = "") +
+  plot_theme + theme(legend.position = "bottom")
+p_pred
+save_fig(p_pred, "panel_predicted_vs_chronological", 6, 6)
+```
+
+```{r fig-acceleration, fig.width = 8, fig.height = 6}
+p_accel <- halfeye_by_age(ages, "delta_age", expression(bold(Delta*"-Age (months)")),
+                          contrasts = accel_by_age, hline = 0)
+p_accel
+save_fig(p_accel, "panel_age_acceleration_by_age", 8, 6)
+```
+
+```{r fig-rate, fig.width = 6, fig.height = 4}
+p_rate <- ggplot(rate_slopes, aes(Age.trend, Treatment, colour = Treatment)) +
+  geom_vline(xintercept = 1, linetype = "dashed", colour = "grey50") +
+  geom_errorbar(aes(xmin = lower.CL, xmax = upper.CL), width = 0.2, linewidth = 0.9, orientation = "y") +
+  geom_point(size = 4) +
+  scale_colour_manual(values = master_pal, guide = "none") +
+  labs(x = "Epigenetic Ageing Rate (predicted months per month)", y = "") +
+  plot_theme
+p_rate
+save_fig(p_rate, "panel_ageing_rate", 7, 4)
+```
+
+```{r fig-bias, fig.width = 6, fig.height = 6}
+p_bias <- ggplot(ages, aes(Age, delta_age, colour = Treatment, fill = Treatment)) +
+  geom_hline(yintercept = 0, linetype = "dashed", colour = "grey50") +
+  geom_point(alpha = 0.6, size = 2) +
+  geom_smooth(method = "lm", se = TRUE, alpha = 0.2) +
+  scale_colour_manual(values = master_pal) +
+  scale_fill_manual(values = master_pal) +
+  scale_x_continuous(breaks = c(4, 10, 16, 22)) +
+  labs(x = "Chronological Age (months)", y = expression(bold(Delta*"-Age (months)")), colour = "", fill = "") +
+  plot_theme + theme(legend.position = "bottom")
+p_bias
+save_fig(p_bias, "panel_delta_age_bias", 6, 6)
+```
+
+```{r session}
+sessionInfo()
+```

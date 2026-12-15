@@ -1,0 +1,4 @@
+feature,observed,null_mean,null_low,null_high,p_perm
+promoter,0.35,0.19594,0.12,0.28,9.99000999000999e-4
+gene_body,0.51,0.40498,0.31,0.5,0.029970029970029972
+intergenic,0.49,0.58659,0.49,0.68,0.05194805194805195

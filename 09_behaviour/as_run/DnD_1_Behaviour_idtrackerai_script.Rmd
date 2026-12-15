@@ -1,0 +1,339 @@
+---
+title: "Behaviourial_DND-1_script"
+author: "Jean-Charles de coriolis"
+date: "`r Sys.Date()`"
+output: html_document
+editor_options: 
+  chunk_output_type: console
+---
+
+
+# Calculating behaviour metrics
+```{r}
+library(tidyverse)
+
+calc_behaviour_metrics <- function(file_path, arena_diameter_mm = 235, px_per_mm = 3, fps = 30, move_thresh_mm_s = 1) {
+  
+  # Read in coordinate data
+  dat <- read_csv(file_path, show_col_types = FALSE)
+  
+  # Rename to something standard just in case
+  names(dat)[1:2] <- c("x", "y")
+  
+  # Calculate frame-to-frame distances (Pythagoras, px → mm)
+  step_dist_px <- sqrt(diff(dat$x)^2 + diff(dat$y)^2)
+  step_dist_mm <- step_dist_px / px_per_mm
+  
+  # Speed per frame (mm/s)
+  speed_mm_s <- step_dist_mm * fps
+  
+  # Acceleration (mm/s^2)
+  accel_mm_s2 <- diff(speed_mm_s) * fps
+  
+  # Straight-line distance (start→end)
+  straight_line_mm <- sqrt((dat$x[nrow(dat)] - dat$x[1])^2 + (dat$y[nrow(dat)] - dat$y[1])^2) / px_per_mm
+  
+  # Distance from wall (mm)
+  arena_radius_mm <- arena_diameter_mm / 2
+  center_x <- mean(range(dat$x, na.rm = TRUE))
+  center_y <- mean(range(dat$y, na.rm = TRUE))
+  dist_from_center_mm <- sqrt((dat$x - center_x)^2 + (dat$y - center_y)^2) / px_per_mm
+  dist_from_wall_mm <- arena_radius_mm - dist_from_center_mm
+  
+  # Angular velocity in degrees per second
+  dx <- diff(dat$x)
+  dy <- diff(dat$y)
+  raw_angles <- atan2(dy, dx)  # radians
+  turn_angles <- diff(raw_angles)
+  turn_angles <- (turn_angles + pi) %% (2*pi) - pi  # wrap
+  ang_vel_deg_s <- (turn_angles * 180 / pi) * fps
+  
+  # Movement bouts
+  moving_frames <- speed_mm_s > move_thresh_mm_s
+  bouts <- sum(diff(c(FALSE, moving_frames)) == 1)
+  
+  tibble(
+    file = basename(file_path),                                        # Name of the CSV file (fish ID/tracking file)
+    total_distance_mm = sum(step_dist_mm, na.rm = TRUE),               # Total path length travelled in millimetres
+    mean_speed_mm_s   = mean(speed_mm_s, na.rm = TRUE),                 # Average swimming speed over the whole trial (mm/sec)
+    max_speed_mm_s    = max(speed_mm_s, na.rm = TRUE),                  # Highest instantaneous speed reached (mm/sec)
+    mean_accel_mm_s2  = mean(abs(accel_mm_s2), na.rm = TRUE),           # Average absolute acceleration magnitude (mm/sec²)
+    max_accel_mm_s2   = max(abs(accel_mm_s2), na.rm = TRUE),            # Peak absolute acceleration observed (mm/sec²)
+    time_moving_pct   = mean(moving_frames, na.rm = TRUE) * 100,        # Percentage of trial time the fish was moving
+    #   (based on a movement speed threshold)
+    movement_bouts    = bouts,                                          # Number of discrete movement episodes (stop → start events)
+    straightness      = straight_line_mm / sum(step_dist_mm, na.rm = TRUE), 
+    # Path straightness index: ratio of start–end straight-line distance
+    #   to total path length (1 = perfectly straight, <1 = more meandering)
+    thigmotaxis_pct   = mean(dist_from_wall_mm < 20, na.rm = TRUE) * 100, 
+    # % of time spent within 20 mm of the tank wall 
+    #   (indicator of wall-hugging / anxiety behaviour)
+    mean_ang_vel_deg_s = mean(abs(ang_vel_deg_s), na.rm = TRUE)         # Average absolute turning rate in degrees per second
+  )
+  
+}
+
+input_directory <- ("~/Library/CloudStorage/OneDrive-UniversityofEastAnglia/PhD/PhD experiments/Experiments/Epigenetic Clock/Longitudinal/Epigenetic_clock_videos/Data")
+
+results.list <- list.files(input_directory,pattern = "\\.csv$", full.names = T)
+metrics_list <- purrr::map_df(results.list, calc_behaviour_metrics)
+
+
+merged_data <- metrics_list %>%
+  mutate(file = gsub("\\.csv$", "", file)) %>% 
+  separate(file, into = c("Treatment", "Treatment_fish", "Fish_ID"), sep = "_", remove = FALSE) %>%
+  distinct(Fish_ID, .keep_all = TRUE) %>%
+  mutate(Treatment = if_else(Treatment == "GA", "DND_1", Treatment))
+
+
+
+#adding recording times 
+merged_data$time_collected <- c(9.45,10.00,10.18,10.58,11.14,11.31,12.03,13.28,13.45,14.02,14.19,14.36,14.54,15.12,15.30,16.25,16.43,17.00,17.17,10.58,11.16,11.33,11.50,12.07,12.24,13.56,14.13,14.20,14.46)
+#adding days of recordings 
+merged_data$collection_day <- "1.11.23"  # Initialize all rows to 2
+merged_data$collection_day[1:20] <- "30.10.23"
+
+
+# something went wrong on the seocnd day of filming removing them for the moment - need to talk about this to simone 
+merged_data<- merged_data %>%
+   filter(collection_day != "1.11.23") 
+```
+
+# Plotting data
+## ggplot dashboard
+```{r}
+# Set the working directory
+
+library(readr)
+library(dplyr)
+library(tidyr)
+library(ggplot2)  
+library(shades)
+library(RColorBrewer)
+library(ggbeeswarm)
+#devtools::install_github("psyteachr/introdataviz")
+library(introdataviz)
+library(ggpubr)
+library(colorspace)
+
+#pal <- colorRampPalette(c("#68627D", "#809A9B","#DCB979","#CB8B5B", "#6F93AE"))
+
+okabe_ito <- c(
+  "#E69F00", "#56B4E9", "#009E73", "#F0E442",
+  "#0072B2", "#D55E00"
+)
+okabe_ito_faded <- desaturate(okabe_ito, amount = 0.3)
+okabe_ito_palette <- colorRampPalette(okabe_ito_faded)
+
+
+
+
+# Select only the relevant behavioural metrics and put into long format
+behaviour_long <- merged_data %>%
+  select(Treatment,
+         total_distance_mm,
+         mean_speed_mm_s,
+         max_speed_mm_s,
+         mean_accel_mm_s2,
+         max_accel_mm_s2,
+         time_moving_pct,
+         straightness,
+         thigmotaxis_pct,
+         mean_ang_vel_deg_s) %>%
+  pivot_longer(
+    cols = -Treatment,
+    names_to = "metric",
+    values_to = "value"
+  )
+
+library(ggplot2)
+library(ggsignif)
+library(dplyr)
+
+# Make sure the facet variable in annotation_df matches the plot - dynamic
+annotation_df <- behaviour_long %>%
+  group_by(metric) %>%
+  summarise(ymax = max(value, na.rm = TRUE)) %>%
+  mutate(
+    start = 1,
+    end = 2,
+    label = case_when(
+      metric %in% c("max_speed_mm_s", "max_accel_mm_s2", "time_moving_pct", "total_distance_mm") ~ "***", # these are the sig ones 
+      TRUE ~ "ns"
+    ),
+    y_position = ymax * 1.001  # 5% above max for the bar
+  )
+
+metric_labels <- c(
+  total_distance_mm = "Total Distance (mm)",
+  mean_speed_mm_s = "Mean Speed (mm/s)",
+  max_speed_mm_s = "Max Speed (mm/s)",
+  mean_accel_mm_s2 = "Mean Accel. (mm/s²)",
+  max_accel_mm_s2 = "Max Accel. (mm/s²)",
+  time_moving_pct = "% Time Moving",
+  straightness = "Path Straightness",
+  thigmotaxis_pct = "Thigmotaxis (%)",
+  mean_ang_vel_deg_s = "Mean Angular Velocity (°/s)"
+)
+
+behaviour_long %>%
+  ggplot(aes(x = factor(Treatment, levels = c("WT", "DND_1")),
+             y = value, colour = Treatment)) +
+  geom_jitter(width = 0.2, alpha = 0.2, size = 1.8, show.legend = FALSE) +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.15, size = 0.4) +
+  stat_summary(fun = mean, geom = "point", size = 1.5) +
+  labs(x = "Treatment", y =  "", colour ="") +
+  scale_colour_manual(values = okabe_ito_palette(5)) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0.15))) + # 15% space above
+  theme_classic(base_size = 10) +
+  theme(
+    strip.background = element_rect(fill = "grey90"),
+    strip.text = element_text(size = 12, face = "bold"),         
+    axis.text.x = element_text(size = 12, face = "bold"),        
+    axis.text.y = element_text(size = 12, face = "bold"),        
+    axis.title.x = element_text(size = 14, face = "bold"),       
+    axis.title.y = element_text(size = 14, face = "bold")        
+  ) +
+  geom_signif(
+    data = annotation_df,
+    aes(xmin = start, xmax = end, annotations = label, y_position = y_position),
+    manual = TRUE,
+    textsize = 5,
+    vjust = -0.2,
+    tip_length = 0,
+    size = 0.5,
+    color = "black"
+  ) +
+  facet_wrap(~ metric, scales = "free_y", labeller = labeller(metric = metric_labels))
+
+ggsave("/Users/johnny/OneDrive - University of East Anglia/PhD/PhD experiments/Experiments/Epigenetic Clock/Longitudinal/Epigenetic_clock_videos/R_results/AI_patchwork.png", width = 11, height = 9 )
+# Total Distance (mm)  = Total Distance (mm)\nSum of all frame-to-frame movement in mm.\nHigher = more overall activity 
+  
+# Mean Speed (mm/s)     = Mean Speed (mm/s)\nAverage swimming speed over trial.\nHigher = generally more active
+  
+# Max Speed (mm/s)      = Max Speed (mm/s)\nHighest instantaneous speed observed.\nHigher = greater burst capacity
+  
+# Mean Accel. (mm/s²)    = Mean Accel. (mm/s²)\nAverage magnitude of acceleration/deceleration.\nHigher = more frequent speed changes
+  
+# Max Accel. (mm/s²)     = Max Accel. (mm/s²)\nPeak acceleration value.\nHigher = stronger/faster bursts
+  
+# % Time Moving     = % Time Moving\nProportion of frames above movement threshold.\nHigher = fish spent more time active
+  
+# Path Straightness        = Path Straightness\nStraight-line distance ÷ total path length.\n1 = perfectly straight; lower = more turning/meandering
+  
+# Thigmotaxis (%)     = Thigmotaxis (%)\n% time within 20 mm of tank wall.\nHigher = more wall-hugging; lower = less anxiety/exploratory
+  
+# Mean Angular Velocity (°/s)  = Mean Angular Velocity (°/s)\nAverage turning rate.\nHigher = more frequent/sharper directional changes
+
+```
+
+### Separate plots
+```{r}
+library(ggplot2)
+library(dplyr)
+library(patchwork)
+library(ggh4x)
+
+# Set a consistent palette
+cols <- okabe_ito_palette(5)
+
+# Function to generate a plot for a given variable & y-axis label
+make_behaviour_plot <- function(data, yvar, ylab) {
+  ggplot(data, aes(
+    x = factor(Treatment, levels = c("WT", "DND_1")),
+    y = .data[[yvar]],
+    colour = Treatment
+  )) +
+    geom_jitter(aes(shape = Treatment, color = Treatment),
+                position = position_jitter(0.2),
+                size = 3, alpha = 0.2, show.legend = FALSE) +
+    stat_summary(fun.data = "mean_se", geom = "errorbar",
+                 size = 0.8, width = 0.08) +
+    stat_summary(fun = mean, geom = 'point', size = 1.5, alpha = 1) +
+    labs(x = "Treatment", y = ylab, colour = NULL) +
+    scale_colour_manual(values = cols) +
+    theme_classic(base_size = 13) +
+    theme(
+      axis.text = element_text(face = "bold", size = 12),
+      axis.title = element_text(face = "bold", size = 14),
+      strip.text = element_text(face = "bold", size = 14)
+    ) + 
+    facet_nested(~collection_day)
+}
+
+# Now create the list of individual plots
+plots <- list(
+  total_distance   = make_behaviour_plot(merged_data, "total_distance_mm", "Total Distance (mm)"),
+  mean_speed       = make_behaviour_plot(merged_data, "mean_speed_mm_s", "Mean Speed (mm/s)"),
+  max_speed        = make_behaviour_plot(merged_data, "max_speed_mm_s", "Max Speed (mm/s)"),
+  mean_accel       = make_behaviour_plot(merged_data, "mean_accel_mm_s2", "Mean Accel. (mm/s²)"),
+  max_accel        = make_behaviour_plot(merged_data, "max_accel_mm_s2", "Max Accel. (mm/s²)"),
+  time_moving      = make_behaviour_plot(merged_data, "time_moving_pct", "% Time Moving"),
+  movement_bouts   = make_behaviour_plot(merged_data, "movement_bouts", "Movement Bouts"),
+  straightness     = make_behaviour_plot(merged_data, "straightness", "Path Straightness"),
+  thigmotaxis      = make_behaviour_plot(merged_data, "thigmotaxis_pct", "Thigmotaxis (%)"),
+  mean_ang_vel     = make_behaviour_plot(merged_data, "mean_ang_vel_deg_s", "Mean Angular Velocity (°/s)")
+)
+
+pp <- ((plots$max_accel + plots$max_speed) / (plots$straightness + plots$thigmotaxis) / (plots$time_moving + plot_spacer())) +
+  plot_layout(guides = "collect",
+              axes = "collect")+
+  plot_annotation(tag_levels = "A")
+
+pp
+```
+
+
+# Statistics
+
+```{r}
+
+library(lme4)
+library(car)
+
+
+vars_to_test <- c(
+  "total_distance_mm",
+  "mean_speed_mm_s",
+  "max_speed_mm_s",
+  "mean_accel_mm_s2",
+  "max_accel_mm_s2",
+  "time_moving_pct",
+  "straightness",
+  "thigmotaxis_pct",
+  "mean_ang_vel_deg_s"
+)
+
+results_list <- list()
+
+for (var in vars_to_test) {
+  # Define formulas
+  form_basic <- as.formula(paste(var, "~ Treatment"))
+  form_extended <- as.formula(paste(var, "~ Treatment + time_collected "))
+  
+  # Fit models
+  mod_basic <- lm(form_basic, data = merged_data, na.action = na.omit)
+  mod_extended <- lm(form_extended, data = merged_data, na.action = na.omit)
+  
+  # Model comparison via likelihood ratio test
+  comp <- anova(mod_basic, mod_extended)
+  
+  # Select best model by lower AIC or significant LRT (p < 0.05)
+  best_mod <- if (!is.na(comp$`Pr(>F)`[2]) && comp$`Pr(>F)`[2] < 0.05) mod_extended else mod_basic
+  
+  # Summary and Type III ANOVA on best model
+  sum_res <- summary(best_mod)
+  anova_res <- Anova(best_mod, type = "III")
+
+  
+  # Save results
+  results_list[[var]] <- list(
+    comparison = comp,
+    best_model = best_mod,
+    summary = sum_res,
+    anova = anova_res
+  )
+}
+
+```
+

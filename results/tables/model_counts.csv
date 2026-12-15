@@ -1,0 +1,7 @@
+strategy,family,status,n_models
+Cluster,elastic_net,clock,750
+Cluster,lasso,clock,750
+Point,elastic_net,clock,75
+Point,lasso,clock,75
+Tile,elastic_net,clock,1050
+Tile,lasso,clock,1050

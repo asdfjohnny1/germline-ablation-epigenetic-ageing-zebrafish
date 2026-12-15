@@ -1,0 +1,45 @@
+scope,factor,level,configurations,no_clock,no_clock_share
+Longitudinal_fin,aggregation,Cluster,1500,0,0
+Longitudinal_fin,aggregation,Single CpG,150,0,0
+Longitudinal_fin,aggregation,"Tile, CpG islands",1050,0,0
+Longitudinal_fin,aggregation,"Tile, RRBS-wide",1050,0,0
+Longitudinal_fin,feature_set,Cluster 1000,150,0,0
+Longitudinal_fin,feature_set,Cluster 100,150,0,0
+Longitudinal_fin,feature_set,Cluster 1500,150,0,0
+Longitudinal_fin,feature_set,Cluster 2000,150,0,0
+Longitudinal_fin,feature_set,Cluster 22500,150,0,0
+Longitudinal_fin,feature_set,Cluster 3000,150,0,0
+Longitudinal_fin,feature_set,Cluster 5000,150,0,0
+Longitudinal_fin,feature_set,Cluster 500,150,0,0
+Longitudinal_fin,feature_set,Cluster 50,150,0,0
+Longitudinal_fin,feature_set,Cluster 750,150,0,0
+Longitudinal_fin,feature_set,Single CpG,150,0,0
+Longitudinal_fin,feature_set,"Tile, CpG islands 1000",150,0,0
+Longitudinal_fin,feature_set,"Tile, CpG islands 100",150,0,0
+Longitudinal_fin,feature_set,"Tile, CpG islands 2000",150,0,0
+Longitudinal_fin,feature_set,"Tile, CpG islands 25000",150,0,0
+Longitudinal_fin,feature_set,"Tile, CpG islands 5000",150,0,0
+Longitudinal_fin,feature_set,"Tile, CpG islands 500",150,0,0
+Longitudinal_fin,feature_set,"Tile, CpG islands 50",150,0,0
+Longitudinal_fin,feature_set,"Tile, RRBS-wide 1000",150,0,0
+Longitudinal_fin,feature_set,"Tile, RRBS-wide 100",150,0,0
+Longitudinal_fin,feature_set,"Tile, RRBS-wide 2000",150,0,0
+Longitudinal_fin,feature_set,"Tile, RRBS-wide 25000",150,0,0
+Longitudinal_fin,feature_set,"Tile, RRBS-wide 5000",150,0,0
+Longitudinal_fin,feature_set,"Tile, RRBS-wide 500",150,0,0
+Longitudinal_fin,feature_set,"Tile, RRBS-wide 50",150,0,0
+Longitudinal_fin,coverage,min10,1250,0,0
+Longitudinal_fin,coverage,min20,1250,0,0
+Longitudinal_fin,coverage,min5,1250,0,0
+Longitudinal_fin,r2_threshold,0.05,750,0,0
+Longitudinal_fin,r2_threshold,0.1,750,0,0
+Longitudinal_fin,r2_threshold,0.2,750,0,0
+Longitudinal_fin,r2_threshold,0.3,750,0,0
+Longitudinal_fin,r2_threshold,nofilter,750,0,0
+Longitudinal_fin,family,elastic_net,1875,0,0
+Longitudinal_fin,family,lasso,1875,0,0
+Longitudinal_fin,age_transform,horvath_12,750,0,0
+Longitudinal_fin,age_transform,horvath_3,750,0,0
+Longitudinal_fin,age_transform,horvath_6,750,0,0
+Longitudinal_fin,age_transform,log,750,0,0
+Longitudinal_fin,age_transform,none,750,0,0

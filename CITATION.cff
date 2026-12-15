@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite the associated article."
+title: "Germline ablation reconfigures somatic epigenetic ageing trajectories in zebrafish"
+type: software
+authors:
+  - family-names: "de Coriolis"
+    given-names: "Jean-Charles"
+    affiliation: "School of Biological Sciences, University of East Anglia"
+  - family-names: "Rahbari"
+    given-names: "Raheleh"
+    affiliation: "Wellcome Sanger Institute"
+  - family-names: "Maklakov"
+    given-names: "Alexei A."
+    affiliation: "School of Biological Sciences, University of East Anglia"
+  - family-names: "Immler"
+    given-names: "Simone"
+    affiliation: "School of Biological Sciences, University of East Anglia"
+license: MIT
+keywords:
+  - epigenetic clock
+  - DNA methylation
+  - germline
+  - ageing
+  - zebrafish
+  - RRBS

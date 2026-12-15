@@ -1,0 +1,183 @@
+---
+title: "Genomic and functional context of robust clock regions"
+output: html_document
+---
+
+Genes overlapping or nearest to the robust regions are tested for Gene Ontology
+and KEGG enrichment and for Polycomb group target (PCGT) orthologues, against
+a background of genes near any CpG available for clock training. Promoter and
+gene-body overlap is compared with width-matched random windows.
+
+```{r setup, message = FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+source(here::here("00_setup", "00_config.R"))
+suppressPackageStartupMessages({
+  library(GenomicRanges); library(GenomicFeatures)
+  library(TxDb.Drerio.UCSC.danRer11.refGene); library(org.Dr.eg.db)
+  library(clusterProfiler); library(gprofiler2)
+})
+path_robust <- file.path(dir_results, "tables", "robust_regions.csv")
+stop_if_missing(path_robust, path_universe, path_pcgt)
+set.seed(1)
+```
+
+## Gene sets
+
+```{r genes}
+genes_gr <- genes(TxDb.Drerio.UCSC.danRer11.refGene)
+genes_gr <- GenomeInfoDb::renameSeqlevels(genes_gr, sub("^chr", "", GenomeInfoDb::seqlevels(genes_gr)))
+
+robust <- read_csv(path_robust, show_col_types = FALSE)
+robust_gr <- GRanges(robust$chr, IRanges(robust$start, robust$end))
+
+universe_cpg <- read_csv(path_universe, show_col_types = FALSE) %>%
+  separate(Probe, c("chr", "start", "end"), sep = ":", convert = TRUE)
+universe_gr <- GRanges(universe_cpg$chr, IRanges(universe_cpg$start, universe_cpg$end))
+
+genes_for <- function(gr) {
+  ov <- names(genes_gr)[subjectHits(findOverlaps(gr, genes_gr))]
+  nr <- names(genes_gr)[na.omit(nearest(gr, genes_gr))]
+  unique(c(ov, nr))
+}
+robust_genes <- genes_for(robust_gr)
+universe_genes <- unique(c(names(genes_gr)[na.omit(nearest(universe_gr, genes_gr))], robust_genes))
+length(robust_genes); length(universe_genes)
+
+robust_gene_table <- tibble(entrez = robust_genes,
+                            symbol = mapIds(org.Dr.eg.db, robust_genes, "SYMBOL", "ENTREZID"))
+write_csv(robust_gene_table, file.path(dir_results, "tables", "robust_region_genes.csv"))
+```
+
+## Gene Ontology and KEGG enrichment
+
+```{r enrichment}
+ego <- enrichGO(gene = robust_genes, universe = universe_genes, OrgDb = org.Dr.eg.db,
+                keyType = "ENTREZID", ont = "ALL", pAdjustMethod = "BH",
+                pvalueCutoff = 1, qvalueCutoff = 1, readable = TRUE)
+go_table <- as_tibble(ego@result) %>% arrange(p.adjust)
+head(go_table, 15)
+sum(go_table$p.adjust < 0.05)
+
+# g:Profiler is an online service; without internet access its table is left empty
+gp <- tryCatch(gost(query = robust_genes, organism = "drerio", custom_bg = universe_genes,
+           domain_scope = "custom", correction_method = "fdr",
+           sources = c("GO:BP", "GO:MF", "GO:CC", "KEGG"), significant = FALSE),
+  error = function(e) { message("g:Profiler not available: ", conditionMessage(e)); NULL })
+gp_table <- if (is.null(gp)) tibble(source = character(), term_name = character(), intersection_size = integer(), p_value = numeric()) else as_tibble(gp$result) %>% arrange(p_value)
+head(select(gp_table, source, term_name, intersection_size, p_value), 15)
+sum(gp_table$p_value < 0.05)
+
+write_csv(go_table, file.path(dir_results, "tables", "go_enrichment_clusterprofiler.csv"))
+write_csv(select(gp_table, -any_of(c("parents", "query"))),
+          file.path(dir_results, "tables", "go_enrichment_gprofiler.csv"))
+```
+
+## Polycomb group target orthologues
+
+Human PCGT genes (Bracken et al. 2006) are mapped to zebrafish orthologues
+through g:Profiler orthology (Ensembl Compara); the mapped list is cached in
+`data/annotation`.
+
+```{r pcgt}
+path_pcgt_zf <- file.path(dir_data, "annotation", "pcgt_zebrafish_orthologues.csv")
+if (!(file.exists(path_pcgt_zf) && file.size(path_pcgt_zf) > 0)) {
+  human_pcgt <- unique(na.omit(read_csv(path_pcgt, show_col_types = FALSE)$Gene))
+  orth <- gorth(human_pcgt, source_organism = "hsapiens", target_organism = "drerio",
+                numeric_ns = "ENTREZGENE_ACC")
+  entrez <- gconvert(unique(orth$ortholog_ensg), organism = "drerio",
+                     target = "ENTREZGENE_ACC", numeric_ns = "ENTREZGENE_ACC")
+  write_csv(tibble(ensembl_gene_id = entrez$input, entrezgene_id = entrez$target) %>%
+              filter(!is.na(entrezgene_id), entrezgene_id != "nan") %>% distinct(),
+            path_pcgt_zf)
+}
+pcgt_entrez <- as.character(unique(read_csv(path_pcgt_zf, show_col_types = FALSE)$entrezgene_id))
+length(pcgt_entrez)
+
+in_pcgt  <- universe_genes %in% pcgt_entrez
+in_clock <- universe_genes %in% robust_genes
+pcgt_tab <- table(clock = in_clock, pcgt = in_pcgt)
+pcgt_tab
+pcgt_fisher <- fisher.test(pcgt_tab)
+pcgt_res <- tibble(
+  robust_genes = sum(in_clock), robust_pcgt = sum(in_clock & in_pcgt),
+  prop_robust = mean(in_pcgt[in_clock]), prop_background = mean(in_pcgt[!in_clock]),
+  odds_ratio = unname(pcgt_fisher$estimate), ci_low = pcgt_fisher$conf.int[1],
+  ci_high = pcgt_fisher$conf.int[2], p = pcgt_fisher$p.value
+)
+pcgt_res
+write_csv(pcgt_res, file.path(dir_results, "tables", "pcgt_enrichment.csv"))
+```
+
+## Genomic context
+
+```{r context}
+promoters_gr <- promoters(genes_gr, upstream = 2000, downstream = 500)
+overlap_fracs <- function(gr) {
+  c(promoter = mean(overlapsAny(gr, promoters_gr)),
+    gene_body = mean(overlapsAny(gr, genes_gr)),
+    intergenic = mean(!overlapsAny(gr, genes_gr) & !overlapsAny(gr, promoters_gr)))
+}
+observed <- overlap_fracs(robust_gr)
+
+n_perm <- 1000
+null <- purrr::map_dfr(seq_len(n_perm), function(i) {
+  idx <- sample(length(universe_gr), length(robust_gr))
+  centre <- start(universe_gr)[idx]
+  w <- robust$width
+  gr <- GRanges(seqnames(universe_gr)[idx], IRanges(pmax(1, centre - w %/% 2), width = w))
+  as_tibble(as.list(overlap_fracs(gr)))
+})
+context_res <- tibble(
+  feature = names(observed), observed = observed,
+  null_mean = colMeans(null)[names(observed)],
+  null_low = apply(null, 2, quantile, 0.025)[names(observed)],
+  null_high = apply(null, 2, quantile, 0.975)[names(observed)],
+  p_perm = sapply(names(observed), function(f)
+    (1 + sum(abs(null[[f]] - mean(null[[f]])) >= abs(observed[f] - mean(null[[f]])))) / (n_perm + 1))
+)
+context_res
+write_csv(context_res, file.path(dir_results, "tables", "genomic_context_permutation.csv"))
+```
+
+## Figure panels
+
+```{r fig-context, fig.width = 7, fig.height = 5}
+null_long <- null %>% pivot_longer(everything(), names_to = "feature", values_to = "fraction") %>%
+  mutate(feature = factor(feature, levels = c("promoter", "gene_body", "intergenic"),
+                          labels = c("Promoter", "Gene body", "Intergenic")))
+obs_df <- context_res %>%
+  mutate(feature = factor(feature, levels = c("promoter", "gene_body", "intergenic"),
+                          labels = c("Promoter", "Gene body", "Intergenic")))
+
+p_context <- ggplot(null_long, aes(feature, fraction)) +
+  halfeye(aes(fill = "Random windows"), colour = "grey40") +
+  geom_point(data = obs_df, aes(feature, observed, colour = "Clock regions"), size = 5, shape = 18) +
+  scale_fill_manual(values = c("Random windows" = "grey70")) +
+  scale_colour_manual(values = c("Clock regions" = "#D55E00")) +
+  labs(x = "", y = "Fraction of Regions", fill = "", colour = "") +
+  plot_theme + theme(legend.position = "bottom")
+p_context
+save_fig(p_context, "panel_genomic_context", 7, 5)
+```
+
+```{r fig-go, fig.width = 9, fig.height = 6}
+top_terms <- go_table %>% filter(p.adjust < 0.05) %>% slice_head(n = 15) %>%
+  mutate(Description = stringr::str_to_sentence(Description))
+if (nrow(top_terms) > 0) {
+  p_go <- ggplot(top_terms, aes(-log10(p.adjust), reorder(Description, -log10(p.adjust)), fill = ONTOLOGY)) +
+    geom_col() +
+    scale_fill_manual(values = c(BP = "#0072B2", MF = "#009E73", CC = "#CC79A7"),
+                      labels = c(BP = "Biological process", MF = "Molecular function", CC = "Cellular component")) +
+    labs(x = expression(bold(-log[10]~"adjusted p")), y = "", fill = "") +
+    plot_theme + theme(legend.position = "bottom", axis.text.y = element_text(size = 12))
+  p_go
+  save_fig(p_go, "panel_go_enrichment", 10, 6)
+} else {
+  # Without significant terms there is no panel, and one from another run must not be used
+  unlink(file.path(dir_results, paste0("panel_go_enrichment", c(".rds", ".pdf", ".png"))))
+}
+```
+
+```{r session}
+sessionInfo()
+```

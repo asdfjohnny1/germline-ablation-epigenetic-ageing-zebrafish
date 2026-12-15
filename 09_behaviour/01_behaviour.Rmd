@@ -1,0 +1,159 @@
+---
+title: "Late-life locomotor behaviour of germline-carrying and germline-free fish"
+output: html_document
+---
+
+Locomotor metrics from idtracker.ai trajectories of 24-month-old fish, one
+fish per 5-minute video recorded at 240 frames per second. Frames with
+physically implausible displacement (tracking errors) are removed, positions
+are summarised as medians within 0.1 s bins, and metrics are computed from the
+binned track. Binning removes sub-pixel tracking jitter, which at 240 frames
+per second would otherwise dominate frame-to-frame speed. Peak speed and
+acceleration are summarised as 99th percentiles.
+
+```{r setup, message = FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+source(here::here("00_setup", "00_config.R"))
+stop_if_missing(path_rec_log, path_track_par, path_tracking)
+
+px_per_mm        <- 3      # arena calibration, 235 mm arena diameter
+arena_diam_mm    <- 235
+acclimation_s    <- 60     # initial period excluded from all metrics
+max_speed_mm_s   <- 1000   # displacement above this between frames is a tracking error
+bin_s            <- 0.1    # positions are summarised as medians within bins of this length
+min_bin_tracked  <- 0.5    # bins with a smaller fraction of tracked frames are missing
+move_thresh_mm_s <- 5      # speed above which a fish counts as moving
+wall_zone_mm     <- 20     # thigmotaxis zone width
+max_missing_frac <- 0.10   # recordings missing more bins than this are excluded in the sensitivity analysis
+```
+
+## Trajectory cleaning and metrics
+
+```{r metrics}
+behaviour_metrics <- function(file, fps) {
+  d <- read_csv(file.path(path_tracking, paste0(file, ".csv")), show_col_types = FALSE)
+  names(d)[1:2] <- c("x", "y")
+  d <- d[-seq_len(acclimation_s * fps), ]
+
+  step <- c(NA, sqrt(diff(d$x)^2 + diff(d$y)^2)) / px_per_mm
+  bad <- !is.na(step) & step * fps > max_speed_mm_s
+  d$x[bad] <- NA; d$y[bad] <- NA
+  untracked <- mean(is.na(d$x))
+
+  per_bin <- round(bin_s * fps)
+  b <- tibble(bin = (seq_len(nrow(d)) - 1) %/% per_bin, x = d$x, y = d$y) %>%
+    group_by(bin) %>%
+    summarise(tracked = mean(!is.na(x)), x = median(x, na.rm = TRUE), y = median(y, na.rm = TRUE)) %>%
+    mutate(x = if_else(tracked >= min_bin_tracked, x, NA_real_), y = if_else(tracked >= min_bin_tracked, y, NA_real_))
+  x <- b$x; y <- b$y
+
+  step_mm <- sqrt(diff(x)^2 + diff(y)^2) / px_per_mm
+  speed <- step_mm / bin_s
+  accel <- abs(diff(speed)) / bin_s
+  heading <- atan2(diff(y), diff(x))
+  turn <- (diff(heading) + pi) %% (2 * pi) - pi
+  moving <- speed > move_thresh_mm_s
+  turn_moving <- abs(turn) * 180 / pi / bin_s
+  turn_moving <- turn_moving[head(moving, -1) & tail(moving, -1)]
+
+  centre <- c(mean(range(x, na.rm = TRUE)), mean(range(y, na.rm = TRUE)))
+  wall_dist <- arena_diam_mm / 2 - sqrt((x - centre[1])^2 + (y - centre[2])^2) / px_per_mm
+  ok <- which(!is.na(x))
+  net <- sqrt((x[max(ok)] - x[min(ok)])^2 + (y[max(ok)] - y[min(ok)])^2) / px_per_mm
+
+  tibble(
+    file = file, analysed_s = nrow(d) / fps, untracked_frac = untracked, missing_bin_frac = mean(is.na(x)),
+    total_distance_m   = sum(step_mm, na.rm = TRUE) / 1000,
+    mean_speed_mm_s    = mean(speed[moving], na.rm = TRUE),
+    peak_speed_mm_s    = quantile(speed, 0.99, na.rm = TRUE),
+    mean_accel_mm_s2   = mean(accel, na.rm = TRUE),
+    peak_accel_mm_s2   = quantile(accel, 0.99, na.rm = TRUE),
+    time_moving_pct    = 100 * mean(moving, na.rm = TRUE),
+    straightness       = net / sum(step_mm, na.rm = TRUE),
+    thigmotaxis_pct    = 100 * mean(wall_dist < wall_zone_mm, na.rm = TRUE),
+    angular_vel_deg_s  = median(turn_moving, na.rm = TRUE)
+  )
+}
+
+rec_log <- read_csv(path_rec_log, show_col_types = FALSE) %>%
+  inner_join(read_csv(path_track_par, show_col_types = FALSE) %>% select(file, video_folder, fps), by = c("file", "video_folder"))
+metrics <- purrr::map2_dfr(rec_log$file, rec_log$fps, behaviour_metrics) %>%
+  inner_join(rec_log, by = "file") %>%
+  mutate(Treatment = factor(treatment, levels = treatment_levels),
+         hour = as.numeric(substr(recording_time, 1, 2)) + as.numeric(substr(recording_time, 4, 5)) / 60)
+
+metrics %>% select(file, Treatment, recording_day, recording_time, untracked_frac, missing_bin_frac) %>%
+  arrange(desc(missing_bin_frac))
+
+analysed <- metrics %>% filter(include)
+analysed %>% count(Treatment)
+write_csv(metrics, file.path(dir_results, "tables", "behaviour_metrics.csv"))
+```
+
+## Treatment effects
+
+Only fish recorded on the first day are analysed. GLF and GLC fish were
+recorded alternately through that day, so time of day is balanced between
+treatments. The second day held only GLC fish from a second tank, and its
+videos lost up to 45% of frames to tracking failure. Each metric is modelled as
+a function of treatment. P values are reported before and after
+Benjamini-Hochberg correction across the nine metrics. Two sensitivity
+analyses add recording time as a covariate and exclude recordings missing
+more than 10% of bins.
+
+```{r stats}
+metric_labels <- c(
+  total_distance_m = "Total Distance (m)", mean_speed_mm_s = "Mean Speed (mm/s)",
+  peak_speed_mm_s = "Peak Speed (mm/s)", mean_accel_mm_s2 = "Mean Accel. (mm/s\u00b2)",
+  peak_accel_mm_s2 = "Peak Accel. (mm/s\u00b2)", time_moving_pct = "Time Moving (%)",
+  straightness = "Path Straightness", thigmotaxis_pct = "Thigmotaxis (%)",
+  angular_vel_deg_s = "Angular Velocity (\u00b0/s)"
+)
+treatment_test <- function(d, covariates = NULL) {
+  purrr::map_dfr(names(metric_labels), function(v) {
+    f <- lm(reformulate(c("Treatment", covariates), v), data = d)
+    co <- summary(f)$coefficients["TreatmentGLF", ]
+    tibble(metric = v, n_GLC = sum(d$Treatment == "GLC"), n_GLF = sum(d$Treatment == "GLF"),
+           estimate_GLF_minus_GLC = co[1], se = co[2], t = co[3], p = co[4],
+           mean_GLC = mean(d[[v]][d$Treatment == "GLC"]), mean_GLF = mean(d[[v]][d$Treatment == "GLF"]))
+  }) %>% mutate(p_adj = p.adjust(p, "BH"))
+}
+beh_stats <- treatment_test(analysed)
+beh_stats
+
+beh_sens <- bind_rows(
+  treatment_test(analysed, "hour") %>% mutate(analysis = "adjusted for recording time"),
+  treatment_test(filter(analysed, missing_bin_frac <= max_missing_frac)) %>% mutate(analysis = "complete recordings only")
+)
+beh_sens %>% select(analysis, metric, n_GLC, n_GLF, estimate_GLF_minus_GLC, p, p_adj)
+write_csv(beh_stats, file.path(dir_results, "tables", "behaviour_tests.csv"))
+write_csv(beh_sens, file.path(dir_results, "tables", "behaviour_tests_sensitivity.csv"))
+```
+
+## Figure panel
+
+```{r fig, fig.width = 13, fig.height = 11}
+make_panel <- function(v) {
+  d <- analysed %>% select(Treatment, value = all_of(v))
+  st <- beh_stats %>% filter(metric == v)
+  br <- bracket_df(tibble(group1 = "GLC", group2 = "GLF", p = st$p), d$value)
+  nl <- n_label_df(d, "Treatment", d$value)
+  p <- ggplot(d, aes(Treatment, value, colour = Treatment, fill = Treatment)) +
+    halfeye() +
+    geom_text(data = nl, aes(Treatment, y, label = label), inherit.aes = FALSE, size = 3.5, fontface = "bold") +
+    scale_colour_manual(values = master_pal, guide = "none") +
+    scale_fill_manual(values = master_pal, guide = "none") +
+    labs(x = "", y = "", title = metric_labels[[v]]) +
+    plot_theme + theme(plot.title = element_text(size = 14))
+  add_brackets(p, br)
+}
+p_behaviour <- wrap_plots(purrr::map(names(metric_labels), make_panel), ncol = 3) +
+  plot_annotation(tag_levels = "A") &
+  theme(plot.tag = element_text(size = 20, face = "bold"))
+p_behaviour
+save_fig(p_behaviour, "panel_behaviour", 13, 11)
+```
+
+```{r session}
+sessionInfo()
+```

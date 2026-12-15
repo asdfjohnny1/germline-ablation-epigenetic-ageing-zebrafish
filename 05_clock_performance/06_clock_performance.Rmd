@@ -1,0 +1,91 @@
+---
+title: "Accuracy of the longitudinal caudal-fin clocks"
+output: html_document
+---
+
+Every configuration gives one clock, fitted on the training fish. Accuracy is
+the median absolute error (months) and Pearson r. Training scores use the
+prediction of each training sample when its fold was held out, and testing
+scores use the testing fish. The clocks are fitted to the same samples and are
+not independent, so options are described without statistical tests.
+
+```{r setup, message = FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+source(here::here("00_setup", "00_config.R"))
+```
+
+## Configurations
+
+```{r counts}
+configurations <- read_clock_table("benchmark_table.csv")
+model_counts <- configurations %>% count(strategy, family, status, name = "n_models")
+model_counts
+write_csv(model_counts, file.path(dir_results, "tables", "model_counts.csv"))
+```
+
+## Selected clock
+
+The clock with the lowest training error, and its testing error when refitted
+in 100 repeats with different training and testing fish.
+
+```{r selected}
+read_clock_table("selected_clocks.csv") %>%
+  select(feature_set, coverage, r2_threshold, family, age_transform, n_selected,
+         training_medae, training_r, testing_medae, testing_r)
+read_clock_table("selected_clock_summary.csv")
+read_clock_table("resplit_summary.csv")
+```
+
+## Accuracy by design option
+
+```{r options}
+option_levels <- list(
+  "CpG aggregation" = c("Single CpG" = "Single CpG", "Cluster" = "Cluster", "Tile, RRBS-wide" = "RRBS-wide tile",
+                        "Tile, CpG islands" = "CpG-island tile"),
+  "Minimum reads" = c(min5 = "5 reads", min10 = "10 reads", min20 = "20 reads"),
+  "R-squared filter" = c(nofilter = "No filter", "0.05" = "R-squared > 0.05", "0.1" = "R-squared > 0.1", "0.2" = "R-squared > 0.2",
+                       "0.3" = "R-squared > 0.3"),
+  "Penalty" = c(lasso = "Lasso", elastic_net = "Elastic net"),
+  "Age transformation" = c(none = "Untransformed", log = "Log", horvath_3 = "Horvath 3 mo", horvath_6 = "Horvath 6 mo",
+                           horvath_12 = "Horvath 12 mo")
+)
+option_columns <- c("aggregation", "coverage", "r2_threshold", "family", "age_transform")
+clocks <- load_clocks()
+by_option <- purrr::map2_dfr(option_columns, names(option_levels), function(column, title) {
+  clocks %>%
+    transmute(choice = title, option = unname(option_levels[[title]][as.character(.data[[column]])]),
+              training_medae, testing_medae, testing_r)
+}) %>%
+  mutate(choice = factor(choice, levels = names(option_levels)),
+         option = factor(option, levels = rev(unlist(lapply(option_levels, unname)))))
+option_summary <- by_option %>%
+  group_by(choice, option) %>%
+  summarise(clocks = n(), training_error_median = median(training_medae),
+            testing_error_median = median(testing_medae), testing_error_q25 = quantile(testing_medae, 0.25),
+            testing_error_q75 = quantile(testing_medae, 0.75), testing_error_low = quantile(testing_medae, 0.025),
+            testing_error_high = quantile(testing_medae, 0.975), testing_r_median = median(testing_r, na.rm = TRUE),
+            .groups = "drop")
+option_summary
+write_csv(option_summary, file.path(dir_results, "tables", "performance_by_option.csv"))
+```
+
+Points are medians, thick lines the middle 50% and thin lines the middle 95% of
+the clocks with each option.
+
+```{r fig-options, fig.width = 7, fig.height = 6}
+p_options <- ggplot(option_summary, aes(y = option)) +
+  geom_linerange(aes(xmin = testing_error_low, xmax = testing_error_high), linewidth = 0.5, colour = "#0072B2") +
+  geom_linerange(aes(xmin = testing_error_q25, xmax = testing_error_q75), linewidth = 1.6, colour = "#0072B2") +
+  geom_point(aes(x = testing_error_median), shape = 21, size = 2.2, fill = "white", colour = "#0072B2", stroke = 1) +
+  facet_grid(choice ~ ., scales = "free_y", space = "free_y", labeller = label_wrap_gen(14)) +
+  labs(x = "Testing Error (median absolute error, months)", y = "") +
+  theme_bw(base_size = 8) +
+  theme(axis.text = element_text(size = 7, colour = "black"), strip.text.y = element_text(size = 7, angle = 0),
+        panel.grid.minor = element_blank())
+p_options
+save_fig(p_options, "panel_performance_by_option", 7, 6)
+```
+
+```{r session}
+sessionInfo()
+```

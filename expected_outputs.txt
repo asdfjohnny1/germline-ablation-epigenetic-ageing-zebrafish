@@ -1,0 +1,23 @@
+# Final outputs of the pipeline, relative to the repository root. Brace expansion is allowed. check_outputs.sh compares
+# this list with the files on disk.
+
+# Stage 05 clock selection and repeats
+results/clock_benchmarking/{benchmark_table,no_clock_counts,selected_clocks,option_clocks,selected_clock_predictions,selected_clock_summary}.csv
+results/clock_benchmarking/{resplit_scores,resplit_summary,resplit_predictions,resplit_sample_ages}.csv
+data/clock_outputs/{clock_predictions,clock_coefficients}.csv.gz
+results/tables/{model_counts,performance_by_option}.csv
+
+# Stage 04 region methylation
+data/methylation/region_methylation.csv.gz
+
+# Stage 06 age acceleration
+results/tables/{predicted_ages,ageing_rate_omnibus,ageing_rate_slopes,technical_covariates_by_group}.csv
+results/tables/age_acceleration_{omnibus,by_age,overall,testing_fish,adjusted,without_filled_samples,all_clocks,label_sensitivity}.csv
+
+# Stages 07 and 08 clock regions
+results/tables/{robust_regions,region_methylation_omnibus,region_methylation_by_age,region_methylation_slope_omnibus,region_pca_tests}.csv
+results/tables/{drift_direction,drift_dispersion_omnibus,robust_region_genes,go_enrichment_clusterprofiler,pcgt_enrichment,genomic_context_permutation}.csv
+
+# Stage 10 figures
+10_final_manuscript_figures/figures/Figure_{1_design_and_epigenetic_age,2_epigenetic_age_acceleration,3_robust_region_methylation,4_behaviour}.pdf
+10_final_manuscript_figures/figures/Supplementary_Figure_{1_genetic_identity,2_technical_confounding_and_sensitivity,3_delta_age_bias,4_region_structure_and_drift,5_functional_context}.pdf
